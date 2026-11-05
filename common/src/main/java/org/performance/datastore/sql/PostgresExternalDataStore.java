@@ -2,8 +2,6 @@ package org.performance.datastore.sql;
 
 import com.zaxxer.hikari.HikariDataSource;
 
-import static java.util.Optional.ofNullable;
-
 /**
  * Postgres configured via DB_JDBC_URL, DB_USER and DB_PASSWORD.
  */
@@ -35,9 +33,5 @@ public class PostgresExternalDataStore extends AbstractSqlExternalDataStore {
                     -c random_page_cost=1.1 \\
                     -c max_connections=500
                 """;
-    }
-
-    private static String env(String name, String defaultValue) {
-        return ofNullable(System.getenv(name)).filter(v -> !v.isBlank()).orElse(defaultValue);
     }
 }

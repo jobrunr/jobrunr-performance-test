@@ -1,25 +1,25 @@
 # Running the JobRunr Pro performance tests on AWS
 
-Runs a JobRunr Pro scenario on N application nodes sharing one Postgres database, so you can compare instance types and
+Runs a JobRunr Pro scenario on N application nodes sharing one Postgres or MySQL database, so you can compare instance types and
 measure how throughput scales in cluster mode.
 
 > This setup is new: report what breaks and see [Troubleshooting](#troubleshooting).
 
 ## How a run works
 
-- **Database**, chosen with `db_type`:
-  - `ec2` (default): `postgres:18.6` in Docker on the DB machine, tuned for this workload (see [Options](#options)).
+- **Database**, chosen with `db_engine` (`postgres`, the default, or `mysql`) and `db_type`:
+  - `ec2` (default): `postgres:18.6` or `mysql:8.4.10` in Docker on the DB machine, tuned for this workload (see [Options](#options)).
     The data directory is on local NVMe instance storage, so `db_instance_type` must have it (`m6id`, `i4i`, `c6id`, ...).
   - `aurora`: Aurora PostgreSQL, I/O-Optimized, one writer in the nodes' AZ. Closer to a typical AWS production setup.
     Uses the latest Aurora release of `aurora_postgres_version` (default 18; set 17 if 18 isn't offered yet).
-- **Reset** (from node 0): drops and recreates the `public` schema with `psql`, so every run starts empty.
+- **Reset** (from node 0): drops and recreates the `public` schema with `psql` (MySQL: the database with `mysql`), so
+  every run starts empty.
 - **Loader** (on node 0): creates the jobs and exits.
 - **All nodes**: start a worker that initializes JobRunr Pro with its `BackgroundJobServer` paused and starts processing
   at the same wall-clock time (`start_at`, 60 seconds after the loader finished; EC2 clocks are kept in sync by Amazon
   Time Sync). Each worker stops once all jobs succeeded; node 0's logbook, measured from `start_at` until the last job of the cluster succeeded, is the result.
 
-The flow itself doesn't depend on the database (only JobRunr touches it), but the AWS setup provisions Postgres
-only. Runs are started with SSM Run Command, so the machines have no SSH or other inbound access.
+The flow itself doesn't depend on the database (only JobRunr touches it). Runs are started with SSM Run Command, so the machines have no SSH or other inbound access.
 
 ## Prerequisites
 
@@ -52,6 +52,8 @@ terraform -chdir=aws/terraform/cluster init
 terraform -chdir=aws/terraform/cluster apply -var node_count=3   # c7i.xlarge nodes by default
 # or against Aurora (creating the cluster takes about 15 minutes):
 # terraform -chdir=aws/terraform/cluster apply -var node_count=3 -var db_type=aurora -var aurora_instance_class=db.r7g.4xlarge
+# or against MySQL:
+# terraform -chdir=aws/terraform/cluster apply -var node_count=3 -var db_engine=mysql
 aws/bin/run-cluster.sh Scenario01ProcessJobs 2000000 3        # scenario, amount of jobs, repetitions
 terraform -chdir=aws/terraform/cluster destroy
 ```
@@ -61,6 +63,7 @@ To sweep over cluster sizes (keeps the DB machine, destroys everything at the en
 ```sh
 NODE_COUNTS="1 2 4 8" aws/bin/sweep.sh Scenario01ProcessJobs 2000000 3
 TF_VAR_db_type=aurora NODE_COUNTS="1 2 4 8" aws/bin/sweep.sh Scenario01ProcessJobs 2000000 3
+TF_VAR_db_engine=mysql NODE_COUNTS="1 2 4 8" aws/bin/sweep.sh Scenario01ProcessJobs 2000000 3
 ```
 
 Results:
@@ -78,6 +81,8 @@ Results:
 - `logbooks/aws/runs/<run id>/`: logbook, `performance-tests.log` and stdout of every node, and the Postgres log
   (`db/postgres.log`) (not committed)
 
+MySQL runs have the logbook row, the configuration and the profiles, but no database log or `DIAGNOSTICS=true`.
+
 The machines run in the default VPC; they only accept traffic from each other, which is why the database uses fixed
 credentials. See [Options](#options) for all cluster variables.
 
@@ -91,19 +96,24 @@ Pass with `-var <name>=<value>` or `TF_VAR_<name>`; see `aws/terraform/cluster/m
 |---|---|---|
 | `node_count` | `1` | `1` = single-node baseline |
 | `node_instance_type` | `c7i.xlarge` | JobRunr's worker count scales with vCPUs |
-| `db_type` | `ec2` | `ec2` (Postgres on local NVMe) or `aurora` |
+| `db_engine` | `postgres` | `postgres` or `mysql`; `mysql` needs `db_type=ec2` |
+| `db_type` | `ec2` | `ec2` (database on local NVMe) or `aurora` |
 | `db_instance_type` | `m6id.4xlarge` | `db_type=ec2` only; must have local NVMe (`m6id`, `c6id`, `i4i`, ...) |
 | `aurora_instance_class` | `db.r7g.4xlarge` | `db_type=aurora` only |
 | `aurora_postgres_version` | `18` | `db_type=aurora` only; the latest minor is used |
 | `availability_zone` | auto | defaults to the first AZ that offers both instance types |
 | `use_placement_group` | `false` | lower network latency; launches can fail for lack of capacity |
 | `ttl_hours` | `6` | machines terminate themselves after this |
-| `postgres_max_connections` | `500` | must fit `node_count * 40 + 10` |
+| `db_max_connections` | `500` | must fit `node_count * 40 + 10` |
 | `postgres_extra_args` | `[]` | `db_type=ec2` only: the DB machine's default Postgres settings, after the built-in ones (e.g. `["shared_buffers=8GB"]`); changing them recreates the DB machine, so vary settings between runs with `PG_SETTINGS` instead |
+| `mysql_extra_args` | `[]` | `db_engine=mysql` only: extra `mysqld` options (e.g. `["--innodb-buffer-pool-size=16G"]`); changing them recreates the DB machine |
 
 The `db_type=ec2` defaults (`postgres_settings` in [`main.tf`](terraform/cluster/main.tf), then `postgres_extra_args`)
 are written to the DB machine's `postgresql.conf`; the last value wins. Only `shared_preload_libraries` and `max_connections` are passed on
 the command line, so everything else can be overridden per run with `PG_SETTINGS` (see `run-cluster.sh` below).
+
+MySQL runs with `--innodb-dedicated-server=ON`, which sizes the buffer pool and redo log from the machine's memory and
+vCPUs, and with the default durability: binary log on, `sync_binlog=1` and `innodb_flush_log_at_trx_commit=1`.
 
 ### `aws/bin/build-and-push.sh`
 
@@ -117,13 +127,13 @@ the command line, so everything else can be overridden per run with `PG_SETTINGS
 - Positional: scenario (`Scenario01ProcessJobs`), amount (`2000000`), repetitions (`1`).
 - Environment: `IMAGE_TAG` (from `aws/.image-tag`), `JAVA_OPTS` (`-XX:MaxRAMPercentage=75`), `START_DELAY_SECONDS`
   (`120`), `EXECUTION_TIMEOUT_SECONDS` (`7200`; must exceed `max_duration` + `START_DELAY_SECONDS`).
-- `PG_SETTINGS` (`db_type=ec2` only): Postgres settings for these runs on top of the DB machine's defaults, e.g.
+- `PG_SETTINGS` (Postgres with `db_type=ec2` only): settings for these runs on top of the DB machine's defaults, e.g.
   `PG_SETTINGS="shared_buffers=16GB max_wal_size=16GB checkpoint_timeout=15min"`. Before every run the DB machine's
   `/etc/jobrunr-perf/run.conf` is replaced by them (empty without `PG_SETTINGS`) and Postgres restarts, so settings can
   change between runs on the same machine. A value Postgres rejects fails that run; the next run starts clean again.
   What `pg_aggressive_autovacuum=true` sets with `ALTER SYSTEM` (`autovacuum_naptime`) overrides `PG_SETTINGS` and is
   reset before the next run.
-- `DIAGNOSTICS=true`: records what the details file lists above. It samples the database every second, which adds a
+- `DIAGNOSTICS=true` (Postgres only): records what the details file lists above. It samples the database every second, which adds a
   little load, so it's off by default.
 - Profiling: pass `enable_profiling=true`; every node's (and the loader's) async-profiler / JFR recording is listed in
   the run's details.
@@ -131,8 +141,8 @@ the command line, so everything else can be overridden per run with `PG_SETTINGS
   `max_duration=PT2H` or `log_data_store_timings=true` — see [Extra parameters](../README.md#extra-parameters).
 
 Database-specific steps are in `aws/bin/lib/postgres.sh` (configure, reset, log) and
-`aws/bin/lib/postgres-diagnostics.sh`, with their SQL in `aws/sql/postgres/`; `aws/bin/lib/diagnostics.sh` holds the
-database-independent diagnostics.
+`aws/bin/lib/postgres-diagnostics.sh`, with their SQL in `aws/sql/postgres/`, and `aws/bin/lib/mysql.sh`;
+`aws/bin/lib/diagnostics.sh` holds the database-independent diagnostics.
 
 ### `aws/bin/sweep.sh`
 
@@ -165,7 +175,7 @@ The observations are what we expect, not what we measured. Replace them with res
 | `c7i.large` / `c8g.large` | 2 / 4 | 0.10 / 0.09 | many small nodes | More servers means more JobRunr coordination (heartbeats, master election, polling): expect lower throughput than half as many `xlarge` nodes. |
 | `c7i.4xlarge` / `c8g.4xlarge` | 16 / 32 | 0.81 / 0.73 | single-node comparison with the Hetzner EX44, or few big nodes | 4× the workers per node but still 40 Hikari connections: more throughput per node, but the DB limit is reached with fewer nodes. |
 
-With more than 12 nodes, raise `postgres_max_connections` (`node_count * 40 + 10`).
+With more than 12 nodes, raise `db_max_connections` (`node_count * 40 + 10`).
 
 ### Database (`db_instance_type`, `db_type=ec2`)
 
@@ -242,5 +252,7 @@ $4.19/h.
   `-var node_instance_type=c7i.4xlarge`, or pin it with `worker_count=<n>` (passed to `run-cluster.sh` as an extra).
 - Nodes run with `-XX:MaxRAMPercentage=75` (local runs use the JVM default of 25%), so the heap depends on the node's
   memory: 6 GB on a c7i.xlarge, 24 GB on a c7i.4xlarge, about 16 GB on the Hetzner EX44.
+- MySQL results are a separate series: unlike Postgres on `ec2`, MySQL gets most of the DB machine's memory as its
+  buffer pool, so memory sizes matter more.
 - Aurora results are a separate series: different storage engine, memory-optimized instance classes only, and possibly
   a different Postgres version (the logbook's DataStore column shows it).

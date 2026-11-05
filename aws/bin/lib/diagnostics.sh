@@ -61,7 +61,7 @@ diagnostics_details() {
   if ! diagnostics_on; then
     echo "## Diagnostics"
     echo
-    echo "Off; pass DIAGNOSTICS=true for CPU, connection pool and database details."
+    echo "Off; DIAGNOSTICS=true (Postgres only) records CPU, connection pool and database details."
     return 0
   fi
   cat <<EOF

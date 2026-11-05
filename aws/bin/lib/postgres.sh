@@ -1,5 +1,7 @@
 # sourced by run-cluster.sh: Postgres on EC2 (db_type=ec2) or Aurora
 
+source "$ROOT_DIR/aws/bin/lib/postgres-diagnostics.sh"
+
 PG_SETTINGS="${PG_SETTINGS:-}"
 DATASTORE=PostgresExternalDataStore
 DB_PORT=5432

@@ -6,8 +6,9 @@
 # Environment overrides:
 #   START_DELAY_SECONDS        time the nodes get to start up before processing begins at start_at (default 120)
 #   EXECUTION_TIMEOUT_SECONDS  SSM timeout per node, must exceed max_duration + START_DELAY_SECONDS (default 7200)
-#   DIAGNOSTICS                true: record CPU, round trips, connection pool and database activity (default false)
-#   PG_SETTINGS                db_type=ec2 only: Postgres settings for these runs on top of the DB machine's defaults,
+#   DIAGNOSTICS                true: record CPU, round trips, connection pool and database activity (default false);
+#                              Postgres only
+#   PG_SETTINGS                Postgres with db_type=ec2 only: settings for these runs on top of the DB machine's defaults,
 #                              e.g. "shared_buffers=16GB max_wal_size=16GB checkpoint_timeout=15min" (no new machine)
 #
 # Results:
@@ -38,6 +39,7 @@ REGION="$(tf_out region)"
 BUCKET="$(tf_out results_bucket)"
 IMAGE="$(tf_out ecr_repository_url):$IMAGE_TAG"
 LICENSE_PARAMETER="$(tf_out license_parameter_name)"
+DB_ENGINE="$(tf_out db_engine)"
 DB_TYPE="$(tf_out db_type)"
 DB_HOST="$(tf_out db_host)"
 DB_PASSWORD="$(tf_out db_password)"
@@ -51,8 +53,7 @@ NODE_IDS=("$NODE0_ID" ${WORKER_IDS[@]+"${WORKER_IDS[@]}"})
 AWS=(aws --region "$REGION")
 
 source "$ROOT_DIR/aws/bin/lib/common.sh"
-source "$ROOT_DIR/aws/bin/lib/postgres.sh"
-source "$ROOT_DIR/aws/bin/lib/postgres-diagnostics.sh"
+source "$ROOT_DIR/aws/bin/lib/$DB_ENGINE.sh"
 source "$ROOT_DIR/aws/bin/lib/diagnostics.sh"
 
 wait_until_nodes_are_ready() {
@@ -88,7 +89,7 @@ export JOBRUNRPRO_LICENSE=\$(aws ssm get-parameter --region $REGION --name $LICE
 $([ "$label" = loader ] || diagnostics_node_start_script)
 STATUS=0
 docker run --rm --network host -v \$OUT:/work \\
-  -e JOBRUNRPRO_LICENSE -e DB_JDBC_URL=$DB_JDBC_URL -e DB_PASSWORD=$DB_PASSWORD \\
+  -e JOBRUNRPRO_LICENSE -e DB_JDBC_URL=$DB_JDBC_URL -e DB_USER=jobrunr -e DB_PASSWORD=$DB_PASSWORD \\
   -e CLUSTER_RUN_ID=$run_id -e CLUSTER_SIZE=$NODE_COUNT \\
   -e NODE_INSTANCE_TYPE=$NODE_INSTANCE_TYPE -e DB_INSTANCE_TYPE=$DB_INSTANCE_TYPE \\
   -e JAVA_OPTS="$JAVA_OPTS" \\

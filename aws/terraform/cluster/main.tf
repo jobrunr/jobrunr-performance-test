@@ -1,4 +1,4 @@
-# Benchmark cluster: one Postgres database (EC2 machine or Aurora) and N application nodes.
+# Benchmark cluster: one Postgres (EC2 machine or Aurora) or MySQL (EC2 machine) database and N application nodes.
 # EC2 machines terminate themselves after ttl_hours; Aurora keeps running until terraform destroy.
 
 terraform {
@@ -44,8 +44,17 @@ variable "node_instance_type" {
   default     = "c7i.xlarge"
 }
 
+variable "db_engine" {
+  type    = string
+  default = "postgres"
+  validation {
+    condition     = contains(["postgres", "mysql"], var.db_engine)
+    error_message = "db_engine must be postgres or mysql."
+  }
+}
+
 variable "db_type" {
-  description = "ec2: Postgres on an EC2 machine with local NVMe; aurora: Aurora PostgreSQL I/O-Optimized."
+  description = "ec2: the database on an EC2 machine with local NVMe; aurora: Aurora PostgreSQL I/O-Optimized."
   type        = string
   default     = "ec2"
   validation {
@@ -89,9 +98,15 @@ variable "ttl_hours" {
   default     = 6
 }
 
-variable "postgres_max_connections" {
+variable "db_max_connections" {
   type    = number
   default = 500
+}
+
+variable "mysql_extra_args" {
+  description = "db_engine=mysql only. Extra mysqld options of the DB machine, e.g. [\"--innodb-buffer-pool-size=16G\"]; changing them recreates it."
+  type        = list(string)
+  default     = []
 }
 
 variable "postgres_extra_args" {
@@ -211,10 +226,12 @@ resource "aws_instance" "db" {
   user_data_replace_on_change          = true
 
   user_data = templatefile("${path.module}/db-user-data.sh.tftpl", {
-    db_password = local.db_password
-    postgres_settings        = concat(["max_wal_size=2GB", "random_page_cost=1.1", "pg_stat_statements.track=all"], var.postgres_extra_args)
-    postgres_max_connections = var.postgres_max_connections
-    ttl_minutes              = var.ttl_hours * 60
+    db_engine          = var.db_engine
+    db_password        = local.db_password
+    postgres_settings  = concat(["max_wal_size=2GB", "random_page_cost=1.1", "pg_stat_statements.track=all"], var.postgres_extra_args)
+    mysql_extra_args   = var.mysql_extra_args
+    db_max_connections = var.db_max_connections
+    ttl_minutes        = var.ttl_hours * 60
   })
 
   root_block_device {
@@ -272,7 +289,7 @@ resource "aws_rds_cluster_parameter_group" "aurora" {
   }
   parameter {
     name         = "max_connections"
-    value        = var.postgres_max_connections
+    value        = var.db_max_connections
     apply_method = "pending-reboot"
   }
 }
@@ -328,8 +345,12 @@ resource "aws_instance" "node" {
   lifecycle {
     ignore_changes = [ami]
     precondition {
-      condition     = var.node_count * 40 + 10 <= var.postgres_max_connections # 40 = Hikari max pool size per node
-      error_message = "Not enough postgres_max_connections for ${var.node_count} nodes; raise it (this recreates the DB machine)."
+      condition     = var.node_count * 40 + 10 <= var.db_max_connections # 40 = Hikari max pool size per node
+      error_message = "Not enough db_max_connections for ${var.node_count} nodes; raise it (this recreates the DB machine)."
+    }
+    precondition {
+      condition     = var.db_engine == "postgres" || var.db_type == "ec2"
+      error_message = "db_engine=mysql needs db_type=ec2."
     }
   }
 
@@ -378,6 +399,14 @@ output "node0_instance_id" {
 
 output "worker_instance_ids" {
   value = join(" ", slice(aws_instance.node[*].id, 1, var.node_count))
+}
+
+output "db_engine" {
+  value = var.db_engine
+}
+
+output "mysql_extra_args" {
+  value = join(" ", var.mysql_extra_args)
 }
 
 output "db_type" {

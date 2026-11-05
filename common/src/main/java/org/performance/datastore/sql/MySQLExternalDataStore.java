@@ -8,17 +8,24 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
 
+/**
+ * MySQL configured via DB_JDBC_URL, DB_USER and DB_PASSWORD.
+ */
 public class MySQLExternalDataStore extends AbstractSqlExternalDataStore {
 
     private HikariDataSource dataSource;
 
     public MySQLExternalDataStore() {
-        super("com.mysql.cj.jdbc.Driver", "jdbc:mysql://localhost:3306/test", "test", "0dHE2g8Jst2Q0ZIV");
+        super("com.mysql.cj.jdbc.Driver",
+                env("DB_JDBC_URL", "jdbc:mysql://localhost:3306/test"),
+                env("DB_USER", "test"),
+                env("DB_PASSWORD", "0dHE2g8Jst2Q0ZIV"));
     }
 
     @Override
     protected HikariDataSource toHikariDataSource(String jdbcUrl, String userName, String password, String driverClassName) {
-        return super.toHikariDataSource(jdbcUrl + "?rewriteBatchedStatements=true&cachePrepStmts=true&prepStmtCacheSize=500&prepStmtCacheSqlLimit=1024", userName, password, driverClassName);
+        // no TLS, like Postgres
+        return super.toHikariDataSource(jdbcUrl + "?sslMode=DISABLED&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&cachePrepStmts=true&prepStmtCacheSize=500&prepStmtCacheSqlLimit=1024", userName, password, driverClassName);
     }
 
     @Override

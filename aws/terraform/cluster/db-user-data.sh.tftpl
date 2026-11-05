@@ -6,11 +6,24 @@ shutdown -h +${ttl_minutes}
 dnf install -y docker
 systemctl enable --now docker
 
-# Postgres data directory on the local NVMe instance store (enforced by a precondition on db_instance_type)
+# data directory on the local NVMe instance store (enforced by a precondition on db_instance_type)
 INSTANCE_STORE=$(lsblk -dpno NAME,MODEL | grep -i 'Instance Storage' | head -1 | awk '{print $1}')
 mkfs.xfs -f "$INSTANCE_STORE"
 mkdir -p /mnt/instance-store
 mount -o noatime "$INSTANCE_STORE" /mnt/instance-store
+
+%{ if db_engine == "mysql" ~}
+mkdir -p /mnt/instance-store/mysql
+
+docker run -d --name mysql --restart unless-stopped --network host \
+  -v /mnt/instance-store/mysql:/var/lib/mysql \
+  -e MYSQL_DATABASE=jobrunr_perf \
+  -e MYSQL_USER=jobrunr \
+  -e MYSQL_PASSWORD=${db_password} \
+  -e MYSQL_ROOT_PASSWORD=${db_password} \
+  mysql:8.4.10 --innodb-dedicated-server=ON --max-connections=${db_max_connections} \
+  --max-allowed-packet=128M --binlog-expire-logs-seconds=18000 ${join(" ", mysql_extra_args)}
+%{ else ~}
 mkdir -p /mnt/instance-store/pgdata
 
 # run.conf (PG_SETTINGS) is written by aws/bin/run-cluster.sh; command-line settings can't be overridden
@@ -31,4 +44,5 @@ docker run -d --name postgres --restart unless-stopped --network host --shm-size
   -e POSTGRES_USER=jobrunr \
   -e POSTGRES_PASSWORD=${db_password} \
   postgres:18.6 postgres -c config_file=/etc/jobrunr-perf/postgresql.conf \
-  -c shared_preload_libraries=pg_stat_statements -c max_connections=${postgres_max_connections}
+  -c shared_preload_libraries=pg_stat_statements -c max_connections=${db_max_connections}
+%{ endif ~}
