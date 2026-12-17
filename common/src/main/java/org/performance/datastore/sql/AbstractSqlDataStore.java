@@ -24,7 +24,14 @@ public abstract class AbstractSqlDataStore implements DataStore, AnalysingDataSt
 
     protected final Logger LOGGER = LoggerFactory.getLogger(getClass());
 
+    private static int maximumPoolSize = 40;
+
     private final LongSummaryStatistics connectionStatistics = new LongSummaryStatistics();
+
+    public static void setMaximumPoolSize(int size) {
+        if (size < 1) throw new IllegalArgumentException("db_connection_pool_size must be at least 1, got " + size);
+        maximumPoolSize = size;
+    }
 
     @Override
     public void start() {
@@ -108,7 +115,14 @@ public abstract class AbstractSqlDataStore implements DataStore, AnalysingDataSt
         try (Connection connection = dataSource().getConnection()) {
             long endTime = System.nanoTime();
             connectionStatistics.accept(endTime - startTime);
-            return explainAnalyseQuery(connection, analyzeQueryWithValues);
+            // explain analyze executes the statement
+            connection.setAutoCommit(false);
+            try {
+                return explainAnalyseQuery(connection, analyzeQueryWithValues);
+            } finally {
+                connection.rollback();
+                connection.setAutoCommit(true);
+            }
         } catch (SQLException e) {
             return "Could not explain query plan for query '" + analyzeQueryWithValues + "' due to " + e.getMessage();
         }
@@ -174,8 +188,9 @@ public abstract class AbstractSqlDataStore implements DataStore, AnalysingDataSt
         config.setUsername(userName);
         config.setPassword(password);
         config.setDriverClassName(driverClassName);
-        config.setMinimumIdle(20);
-        config.setMaximumPoolSize(40);
+        config.setMinimumIdle(Math.min(20, maximumPoolSize));
+        config.setMaximumPoolSize(maximumPoolSize);
+        config.setMetricsTrackerFactory(new HikariConnectionTimings());
         return new HikariDataSource(config);
     }
 }

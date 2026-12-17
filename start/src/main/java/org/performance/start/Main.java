@@ -63,7 +63,7 @@ public class Main {
     }
 
     public static void runScenarioInCurrentJVM(String tool, DataStoreType dataStoreType, String scenarioName, String[] args) throws Exception {
-        DataStore dataStore = DataStore.loadDataStore(dataStoreType);
+        DataStore dataStore = DataStore.loadDataStore(dataStoreType, args);
         Scenario scenario = Scenario.loadScenario(tool, scenarioName, dataStore, args);
         scenario.run();
     }

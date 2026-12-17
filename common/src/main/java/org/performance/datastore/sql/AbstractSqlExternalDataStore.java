@@ -4,6 +4,8 @@ import com.zaxxer.hikari.HikariDataSource;
 
 import java.sql.Connection;
 
+import static java.util.Optional.ofNullable;
+
 public abstract class AbstractSqlExternalDataStore extends AbstractSqlDataStore {
 
     private final HikariDataSource dataSource;
@@ -26,6 +28,10 @@ public abstract class AbstractSqlExternalDataStore extends AbstractSqlDataStore 
     }
 
     protected abstract String getExternalDockerCommand();
+
+    protected static String env(String name, String defaultValue) {
+        return ofNullable(System.getenv(name)).filter(v -> !v.isBlank()).orElse(defaultValue);
+    }
 
     @Override
     public HikariDataSource dataSource() {
