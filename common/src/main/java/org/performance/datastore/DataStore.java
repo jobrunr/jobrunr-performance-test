@@ -1,6 +1,7 @@
 package org.performance.datastore;
 
 import org.performance.datastore.nosql.MongoDBDataStore;
+import org.performance.datastore.sql.AbstractSqlDataStore;
 import org.performance.datastore.sql.DB2DataStore;
 import org.performance.datastore.sql.MariaDBDataStore;
 import org.performance.datastore.sql.MariaDBExternalDataStore;
@@ -10,12 +11,15 @@ import org.performance.datastore.sql.OracleDataStore;
 import org.performance.datastore.sql.PostgresDataStore;
 import org.performance.datastore.sql.PostgresExternalDataStore;
 import org.performance.datastore.sql.SQLServerDataStore;
+import org.performance.utils.ArgUtils;
 
 import java.lang.reflect.Constructor;
 
 public interface DataStore {
 
-    static DataStore loadDataStore(DataStoreType dataStore) {
+    static DataStore loadDataStore(DataStoreType dataStore, String[] args) {
+        String connectionPoolSize = ArgUtils.getArg(args, "db_connection_pool_size");
+        if (connectionPoolSize != null) AbstractSqlDataStore.setMaximumPoolSize(Integer.parseInt(connectionPoolSize));
         try {
             Constructor<? extends DataStore> constructor = dataStore.clazz.getDeclaredConstructor();
             return constructor.newInstance();

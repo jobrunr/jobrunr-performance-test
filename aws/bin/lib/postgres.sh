@@ -1,4 +1,4 @@
-# sourced by run-cluster.sh: Postgres on EC2 (db_type=ec2) or Aurora
+# sourced by run-cluster.sh: Postgres on EC2 (db_type=ec2), Aurora or RDS
 
 source "$ROOT_DIR/aws/bin/lib/postgres-diagnostics.sh"
 
@@ -12,7 +12,7 @@ PSQL="docker run --rm -i --network host $DB_CLIENT_IMAGE psql -X -q"
 
 db_check() {
   if [ -n "$PG_SETTINGS" ] && [ "$DB_TYPE" != ec2 ]; then
-    log "PG_SETTINGS needs db_type=ec2; Aurora takes its settings from the parameter group"
+    log "PG_SETTINGS needs db_type=ec2; Aurora and RDS take their settings from the parameter group"
     return 1
   fi
 }
@@ -53,7 +53,7 @@ db_fetch_log() {
       command_id=$(send_command "docker logs --since $since postgres > /tmp/postgres.log 2>&1
 aws s3 cp --quiet /tmp/postgres.log s3://$BUCKET/runs/$run_id/db/postgres.log --region $REGION" 300 "$DB_INSTANCE_ID")
       wait_for_command "$command_id" "$DB_INSTANCE_ID" && "${AWS[@]}" s3 cp --quiet "s3://$BUCKET/runs/$run_id/db/postgres.log" "$file" ;;
-    aurora)
+    aurora|rds)
       # hourly files
       for log_file in $("${AWS[@]}" rds describe-db-log-files --db-instance-identifier "$DB_INSTANCE_ID" --file-last-written $((since * 1000)) \
                           --query 'DescribeDBLogFiles[].LogFileName' --output text); do

@@ -1,4 +1,4 @@
-# sourced by run-cluster.sh: MySQL on EC2 (db_engine=mysql)
+# sourced by run-cluster.sh: MySQL on EC2 or RDS (db_engine=mysql)
 
 DATASTORE=MySQLExternalDataStore
 DB_PORT=3306
@@ -19,7 +19,7 @@ db_configure() {
   log "Waiting for MySQL"
   local command_id
   command_id=$(send_command "for i in \$(seq 300); do timeout 1 bash -c '</dev/tcp/$DB_HOST/$DB_PORT' 2>/dev/null && exit 0; sleep 1; done
-echo 'MySQL did not start, see: docker logs mysql on the DB machine' >&2
+echo 'MySQL did not start; on db_type=ec2, see: docker logs mysql on the DB machine' >&2
 exit 1" 600 "$NODE0_ID")
   wait_for_command "$command_id" "$NODE0_ID"
 }
@@ -34,7 +34,7 @@ db_reset() {
 db_fetch_log() { :; }
 
 db_configuration_details() {
-  echo "- mysql_extra_args: \`${MYSQL_EXTRA_ARGS:-none}\`"
+  [ "$DB_TYPE" != ec2 ] || echo "- mysql_extra_args: \`${MYSQL_EXTRA_ARGS:-none}\`"
 }
 
 db_log_details() { :; }

@@ -8,6 +8,8 @@
 #   EXECUTION_TIMEOUT_SECONDS  SSM timeout per node, must exceed max_duration + START_DELAY_SECONDS (default 7200)
 #   DIAGNOSTICS                true: record CPU, round trips, connection pool and database activity (default false);
 #                              Postgres only
+#   DB_PROFILE                 true, with DIAGNOSTICS=true and db_type=ec2: perf profile of the database instance while
+#                              processing (default false)
 #   PG_SETTINGS                Postgres with db_type=ec2 only: settings for these runs on top of the DB machine's defaults,
 #                              e.g. "shared_buffers=16GB max_wal_size=16GB checkpoint_timeout=15min" (no new machine)
 #
@@ -30,6 +32,7 @@ IMAGE_TAG="${IMAGE_TAG:-$(cat "$ROOT_DIR/aws/.image-tag" 2>/dev/null || true)}"
 : "${IMAGE_TAG:?No image tag: run aws/bin/build-and-push.sh first or set IMAGE_TAG}"
 JAVA_OPTS="${JAVA_OPTS:--XX:MaxRAMPercentage=75}"
 DIAGNOSTICS="${DIAGNOSTICS:-false}"
+DB_PROFILE="${DB_PROFILE:-false}"
 # default max_duration (1h) + 1h
 EXECUTION_TIMEOUT_SECONDS="${EXECUTION_TIMEOUT_SECONDS:-7200}"
 START_DELAY_SECONDS="${START_DELAY_SECONDS:-120}"
@@ -185,7 +188,7 @@ run_once() {
     node_index=$((node_index + 1))
   done
 
-  diagnostics_after_processing "$run_id"
+  diagnostics_after_processing "$run_id" "$start_at"
 
   local local_dir="$ROOT_DIR/logbooks/aws/runs/$run_id"
   mkdir -p "$local_dir"

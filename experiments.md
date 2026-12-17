@@ -2,6 +2,8 @@ Unless a section says otherwise: Scenario01ProcessJobs with 2,000,000 jobs, JobR
 64 workers and a Hikari pool of 20 min idle / 40 max, Postgres 18.6 on m6id.4xlarge (16 vCPUs on 8 physical cores),
 `pg_aggressive_autovacuum=true`, profiling on.
 
+# EC2
+
 ## Postgres: why is the throughput acting like a rollercoaster?
 
 #### Hypothesis 1
@@ -332,3 +334,28 @@ Next, cheapest first:
 - JobRunr side: the claim rewrites `jobAsJson` and ~7 indexes, and it is on the critical path, so making it cheap
   (state-only update, no JSON rewrite, fewer indexes) or claiming more jobs per fetch is worth more than any Postgres
   setting tested so far.
+
+
+# RDS
+
+## Lower performance compared to EC2
+
+#### Hypothesis 1
+
+Culprit: Processes are waiting on WALWrite. This could be because it's 
+Verification: Speedup WAL or reduce its frequency.
+Status: pending
+
+#### Hypothesis 2
+
+Culprit: Network latency increased due to using RDS which can't be set in the same group as other machines in the cluster.
+Verification: `synchronous_commit=off`
+Status: pending
+
+## Why is WALWrite the bottleneck
+
+#### Hypothesis 1
+
+Culprit: Network latency increased due to using RDS which can't be set in the same group as other machines in the cluster.
+Verification: `synchronous_commit=off`
+Status: pending

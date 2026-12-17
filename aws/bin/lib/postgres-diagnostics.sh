@@ -59,7 +59,7 @@ EOF
 # psql_script <run id> <file> <sql> [psql options]
 psql_script() {
   cat <<EOF
-$PSQL -A -t $4 '$DB_URL' > $DB_RUN_DIR/$1/db/$2 <<'SQL'
+$PSQL -A -t ${4:-} '$DB_URL' > $DB_RUN_DIR/$1/db/$2 <<'SQL'
 $3
 SQL
 EOF

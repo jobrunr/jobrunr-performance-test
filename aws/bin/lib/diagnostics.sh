@@ -2,6 +2,8 @@
 
 diagnostics_on() { [ "$DIAGNOSTICS" = true ]; }
 
+db_profile_on() { [ "$DB_PROFILE" = true ] && [ "$DB_TYPE" = ec2 ]; }
+
 # diagnostics_node_start_script / diagnostics_node_stop_script: around the worker's docker run, on every node
 diagnostics_node_start_script() {
   diagnostics_on || return 0
@@ -36,23 +38,64 @@ setsid nohup bash cpu-sampler.sh > cpu.txt 2>&1 < /dev/null &
 EOF
 }
 
+# db_profile_start_script: perf on the database instance, until db_profile_stop_script or 30 minutes
+db_profile_start_script() {
+  cat <<'EOF'
+cd /var/lib/jobrunr-perf
+pkill -INT -x perf || true
+rm -f perf.data perf-report.txt perf-folded.txt.gz
+command -v perf > /dev/null || dnf install -y -q perf
+# realtime clock: perf report --time takes the processing window in epoch seconds
+setsid nohup timeout -s INT 1800 perf record -F 99 -e cpu-clock -a -g -k CLOCK_REALTIME -o perf.data > perf-record.log 2>&1 < /dev/null &
+EOF
+}
+
+# db_profile_stop_script <run id> <start_at>: the profile from start_at on, to S3
+db_profile_stop_script() {
+  cat <<EOF
+cd /var/lib/jobrunr-perf
+pkill -INT -x perf || true
+while pgrep -x perf > /dev/null; do sleep 1; done
+# perf looks up the binaries of exited backends on the host
+for dir in /usr/lib/postgresql /usr/lib/\$(uname -m)-linux-gnu; do [ -e \$dir ] || docker cp postgres:\$dir \$dir; done
+window=$2,\$(date +%s)
+perf report -i perf.data --time \$window --no-children -g none --sort comm,dso,sym --stdio --percent-limit 0.3 > perf-report.txt 2> perf-report.log
+# folded stacks, one line per stack: 'comm;outermost;...;innermost <samples>'
+perf script -i perf.data --time \$window -F comm,ip,sym 2> /dev/null | awk '
+  function flush(   i, s) { if (comm == "") return; s = comm; for (i = n; i >= 1; i--) s = s ";" frame[i]; count[s]++; comm = ""; n = 0 }
+  /^[^ \t]/ { flush(); comm = \$1; next }
+  /^[ \t]+[0-9a-f]+ / { frame[++n] = \$2; next }
+  /^\$/ { flush() }
+  END { flush(); for (s in count) print s, count[s] }' | gzip > perf-folded.txt.gz
+for f in perf-report.txt perf-folded.txt.gz perf-record.log perf-report.log; do aws s3 cp --quiet \$f s3://$BUCKET/runs/$1/db/\$f --region $REGION; done
+EOF
+}
+
 # diagnostics_before_processing <run id>
 diagnostics_before_processing() {
+  if [ "$DB_PROFILE" = true ] && [ "$DB_TYPE" != ec2 ]; then log "DB_PROFILE needs db_type=ec2"; fi
+  if db_profile_on && ! diagnostics_on; then log "DB_PROFILE needs DIAGNOSTICS=true"; fi
   diagnostics_on || return 0
   log "Diagnostics: sampling the database"
   if [ "$DB_TYPE" = ec2 ]; then
-    send_command "$(db_host_start_script)" 300 "$DB_INSTANCE_ID" > /dev/null
+    send_command "$(db_host_start_script; ! db_profile_on || db_profile_start_script)" 300 "$DB_INSTANCE_ID" > /dev/null
   fi
   run_on "$NODE0_ID" "$(db_before_processing_script "$1")"
 }
 
-# diagnostics_after_processing <run id>: before the run's files are downloaded
+# diagnostics_after_processing <run id> <start_at>: before the run's files are downloaded
 diagnostics_after_processing() {
   diagnostics_on || return 0
   log "Diagnostics: recording what the database did"
   run_on "$NODE0_ID" "$(db_after_processing_script "$1")"
   if [ "$DB_TYPE" = ec2 ]; then
     run_on "$DB_INSTANCE_ID" "pkill -x vmstat; pkill -f cpu-sampler.sh; for f in vmstat.txt cpu.txt cores.txt; do aws s3 cp --quiet /var/lib/jobrunr-perf/\$f s3://$BUCKET/runs/$1/db/\$f --region $REGION; done"
+  fi
+  if db_profile_on; then
+    log "Diagnostics: reporting the database profile"
+    local command_id
+    command_id=$(send_command "$(db_profile_stop_script "$1" "$2")" 1800 "$DB_INSTANCE_ID")
+    wait_for_command "$command_id" "$DB_INSTANCE_ID" || log "Database profile failed, see the error above; continuing"
   fi
 }
 
@@ -83,6 +126,10 @@ use counts a core as busy as its busiest vCPU, both hyperthreads busy as its lea
 of the processes the postmaster reaped, most of all parallel and autovacuum workers.
 
 $(if [ -s "$1/db/cpu.txt" ] && [ -s "$1/db/cores.txt" ]; then core_table "$1/db" "$2" "$3"; else or_not_recorded ""; fi)
+
+## Database CPU profile
+
+$(db_profile_details "$1")
 
 ## Connection pool
 
@@ -171,6 +218,49 @@ core_table() {
     table_or "Not recorded." \
       '| physical cores | vCPUs busy | cores in use | cores with both hyperthreads busy | seconds with every core >= 90% busy (%) | exited children (vCPUs) |' \
       '|---:|---:|---:|---:|---:|---:|'
+}
+
+# db_profile_details <run dir>
+db_profile_details() {
+  if [ ! -s "$1/db/perf-folded.txt.gz" ]; then
+    echo "Not recorded; DB_PROFILE=true with db_type=ec2 records one."
+    return 0
+  fi
+  cat <<EOF
+\`perf record -F 99 -e cpu-clock -a -g\` on the database instance from \`start_at\` until the run's diagnostics end, in %
+of the busy samples (all but \`swapper\`, the idle loop), so the idle time after processing doesn't count. \`[unknown]\`
+is code without a symbol, e.g. a static function of the Postgres binary. All call stacks are in \`db/perf-folded.txt.gz\`
+(folded, for a flame graph); \`db/perf-report.txt\` has the self time per process, binary and function.
+
+Self time per function:
+
+$(profile_table "$1/db/perf-folded.txt.gz" self 25 | table_or "No busy samples." '| busy (%) | process | function |' '|---:|---|---|')
+
+Time including the functions called, without \`[unknown]\` and the entry frames above \`PostgresMain\`:
+
+$(profile_table "$1/db/perf-folded.txt.gz" total 40 | table_or "No busy samples." '| busy (%) | function |' '|---:|---|')
+EOF
+}
+
+# profile_table <folded stacks .gz> self|total <rows>: Markdown rows, by share of the busy samples
+profile_table() {
+  gzip -dc "$1" | awk -v mode="$2" '
+    {
+      n = $NF; sub(/ [0-9]+$/, ""); depth = split($0, frame, ";")
+      if (frame[1] == "swapper") next
+      busy += n
+      if (mode == "self") { count[frame[1] "|" frame[depth]] += n; next }
+      delete seen
+      for (i = 2; i <= depth; i++) if (!(frame[i] in seen)) { seen[frame[i]] = 1; count[frame[i]] += n }
+    }
+    END {
+      for (key in count) {
+        if (mode == "self") { split(key, part, "|"); row = part[1] " | `" part[2] "`" }
+        else if (key == "[unknown]" || key ~ /^0x/ || key ~ /^(main|PostmasterMain|postmaster_child_launch|entry_SYSCALL_64_after_hwframe)$/) continue
+        else row = "`" key "`"
+        printf "%.1f\t| %.1f | %s |\n", 100 * count[key] / busy, 100 * count[key] / busy, row
+      }
+    }' | sort -t "$(printf '\t')" -k1,1 -rn | head -n "$3" | cut -f2-
 }
 
 # pool_table <run dir>

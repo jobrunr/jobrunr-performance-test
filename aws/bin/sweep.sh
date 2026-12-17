@@ -3,7 +3,7 @@
 #
 # Usage: NODE_COUNTS="1 2 4 8" NODE_INSTANCE_TYPE=c7i.xlarge DB_INSTANCE_TYPE=m6id.4xlarge \
 #          aws/bin/sweep.sh Scenario01ProcessJobs 2000000 3
-# Other cluster variables via the environment, e.g. TF_VAR_db_type=aurora or TF_VAR_db_engine=mysql
+# Other cluster variables via the environment, e.g. TF_VAR_db_type=rds or TF_VAR_db_engine=mysql
 set -euo pipefail
 # read fully before running, so edits don't affect a running sweep
 {

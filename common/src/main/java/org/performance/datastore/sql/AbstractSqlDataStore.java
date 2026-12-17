@@ -24,7 +24,14 @@ public abstract class AbstractSqlDataStore implements DataStore, AnalysingDataSt
 
     protected final Logger LOGGER = LoggerFactory.getLogger(getClass());
 
+    private static int maximumPoolSize = 40;
+
     private final LongSummaryStatistics connectionStatistics = new LongSummaryStatistics();
+
+    public static void setMaximumPoolSize(int size) {
+        if (size < 1) throw new IllegalArgumentException("db_connection_pool_size must be at least 1, got " + size);
+        maximumPoolSize = size;
+    }
 
     @Override
     public void start() {
@@ -181,8 +188,8 @@ public abstract class AbstractSqlDataStore implements DataStore, AnalysingDataSt
         config.setUsername(userName);
         config.setPassword(password);
         config.setDriverClassName(driverClassName);
-        config.setMinimumIdle(20);
-        config.setMaximumPoolSize(40);
+        config.setMinimumIdle(Math.min(20, maximumPoolSize));
+        config.setMaximumPoolSize(maximumPoolSize);
         config.setMetricsTrackerFactory(new HikariConnectionTimings());
         return new HikariDataSource(config);
     }
